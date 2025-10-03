@@ -65,7 +65,7 @@ void Server::graceful_shutdown(int signo) {
         // Stop thread pool and join threads
         thread_pool_.reset();
     }
-    // Add other cleanup hooks here if needed
+    io_context_.stop();
 }
 
 void Server::reload_config() {
