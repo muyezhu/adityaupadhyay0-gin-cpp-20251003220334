@@ -1,8 +1,11 @@
-#include "mycppwebfw/routing/router.h"
+#include <stdexcept>
+#include <vector>
+
 #include "gtest/gtest.h"
 #include "mycppwebfw/http/request.h"
 #include "mycppwebfw/http/response.h"
 #include "mycppwebfw/routing/parameter_parser.h"
+#include "mycppwebfw/routing/router.h"
 
 void dummy_handler(mycppwebfw::http::Request&, mycppwebfw::http::Response&)
 {
@@ -181,4 +184,114 @@ TEST(RouterTest, Middleware)
     mycppwebfw::http::Response res;
     result.middlewares[0](req, res);
     ASSERT_TRUE(middleware_called);
+}
+
+TEST(RouterGroupTest, PrefixMergingAndReverseLookup)
+{
+    mycppwebfw::routing::Router router;
+    bool handler_called = false;
+    mycppwebfw::routing::HttpHandler handler =
+        [&](mycppwebfw::http::Request&, mycppwebfw::http::Response&)
+    { handler_called = true; };
+
+    router.group(
+        "/api/v1", {}, [&](mycppwebfw::routing::RouteGroup& group)
+        { group.add_route("GET", "/users/:id", handler, {}, "users.show"); });
+
+    std::unordered_map<std::string, std::string> params;
+    mycppwebfw::http::Request req = {"GET", "/api/v1/users/42"};
+    auto result = router.match_route(req, params);
+    ASSERT_NE(result.handler, nullptr);
+    mycppwebfw::http::Response res;
+    result.handler(req, res);
+    ASSERT_TRUE(handler_called);
+    ASSERT_EQ(params["id"], "42");
+
+    std::string url = router.url_for("users.show", {{"id", std::string("42")}});
+    ASSERT_EQ(url, "/api/v1/users/42");
+}
+
+TEST(RouterGroupTest, MiddlewareInheritanceOrder)
+{
+    mycppwebfw::routing::Router router;
+    std::vector<std::string> execution_order;
+
+    mycppwebfw::routing::HttpHandler global_mw =
+        [&](mycppwebfw::http::Request&, mycppwebfw::http::Response&)
+    { execution_order.push_back("global"); };
+    mycppwebfw::routing::HttpHandler group_mw =
+        [&](mycppwebfw::http::Request&, mycppwebfw::http::Response&)
+    { execution_order.push_back("group"); };
+    mycppwebfw::routing::HttpHandler nested_mw =
+        [&](mycppwebfw::http::Request&, mycppwebfw::http::Response&)
+    { execution_order.push_back("nested"); };
+
+    router.group("/admin", {global_mw},
+                 [&](mycppwebfw::routing::RouteGroup& group)
+                 {
+                     group.group("/dashboard", {group_mw},
+                                 [&](mycppwebfw::routing::RouteGroup& nested)
+                                 {
+                                     nested.add_route("GET", "", dummy_handler,
+                                                      {nested_mw},
+                                                      "admin.dashboard");
+                                 });
+                 });
+
+    std::unordered_map<std::string, std::string> params;
+    mycppwebfw::http::Request req = {"GET", "/admin/dashboard"};
+    auto result = router.match_route(req, params);
+    ASSERT_NE(result.handler, nullptr);
+    ASSERT_EQ(result.middlewares.size(), 3);
+
+    mycppwebfw::http::Response res;
+    for (auto& middleware : result.middlewares)
+    {
+        middleware(req, res);
+    }
+
+    std::vector<std::string> expected = {"global", "group", "nested"};
+    ASSERT_EQ(execution_order, expected);
+}
+
+TEST(RouterGroupTest, RouteNameUniqueness)
+{
+    mycppwebfw::routing::Router router;
+    router.add_route("GET", "/one", dummy_handler, {}, "named.route");
+    EXPECT_THROW(
+        router.add_route("GET", "/two", dummy_handler, {}, "named.route"),
+        std::invalid_argument);
+}
+
+TEST(RouterGroupTest, NestedGroupsReuseNamesThrows)
+{
+    mycppwebfw::routing::Router router;
+    router.group("/api", {},
+                 [&](mycppwebfw::routing::RouteGroup& group)
+                 {
+                     group.add_route("GET", "/users", dummy_handler, {},
+                                     "users.index");
+                 });
+
+    EXPECT_THROW(router.group("/api", {},
+                              [&](mycppwebfw::routing::RouteGroup& group)
+                              {
+                                  group.add_route("POST", "/users",
+                                                  dummy_handler, {},
+                                                  "users.index");
+                              }),
+                 std::invalid_argument);
+}
+
+TEST(RouterGroupTest, UrlForOptionalAndDefaultParameters)
+{
+    mycppwebfw::routing::Router router;
+    router.add_route("GET", "/posts/:id?", dummy_handler, {}, "posts.optional");
+    router.add_route("GET", "/lang/:locale=en", dummy_handler, {},
+                     "lang.locale");
+
+    ASSERT_EQ(router.url_for("posts.optional"), "/posts");
+    ASSERT_EQ(router.url_for("posts.optional", {{"id", "15"}}), "/posts/15");
+    ASSERT_EQ(router.url_for("lang.locale"), "/lang/en");
+    ASSERT_EQ(router.url_for("lang.locale", {{"locale", "fr"}}), "/lang/fr");
 }
