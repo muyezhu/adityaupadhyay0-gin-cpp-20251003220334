@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <algorithm>
 #include "mycppwebfw/http/parser.h"
 #include "mycppwebfw/http/request.h"
 
