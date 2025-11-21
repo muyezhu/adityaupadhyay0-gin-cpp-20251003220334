@@ -14,6 +14,8 @@ namespace mycppwebfw
 namespace routing
 {
 
+class RouteGroup;
+
 using HttpHandler = std::function<void(http::Request&, http::Response&)>;
 
 enum class NodeType
@@ -42,12 +44,23 @@ struct TrieNode
 class Router
 {
 public:
+    friend class RouteGroup;
+
     Router();
     ~Router();
 
     void add_route(const std::string& method, const std::string& path,
                    HttpHandler handler,
-                   const std::vector<HttpHandler>& middlewares = {});
+                   const std::vector<HttpHandler>& middlewares = {},
+                   const std::string& name = "");
+
+    RouteGroup group(const std::string& prefix,
+                     const std::vector<HttpHandler>& middlewares = {});
+
+    std::string
+    url_for(const std::string& name,
+            const std::unordered_map<std::string, std::string>& params = {});
+
     struct MatchResult
     {
         HttpHandler handler;
@@ -61,6 +74,7 @@ public:
 
 private:
     std::unordered_map<std::string, std::shared_ptr<TrieNode>> trees;
+    std::unordered_map<std::string, std::string> m_named_routes;
 };
 
 }  // namespace routing

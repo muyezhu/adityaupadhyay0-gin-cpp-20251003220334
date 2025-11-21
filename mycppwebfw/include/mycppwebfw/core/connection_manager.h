@@ -47,7 +47,8 @@ void ConnectionManager<ConnectionType>::stop(std::shared_ptr<ConnectionType> c) 
 
 template <typename ConnectionType>
 void ConnectionManager<ConnectionType>::stop_all() {
-    for (auto c : connections_) {
+    auto connections_to_stop = connections_;
+    for (auto c : connections_to_stop) {
         c->stop();
     }
     connections_.clear();

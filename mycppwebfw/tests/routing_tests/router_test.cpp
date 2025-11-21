@@ -182,3 +182,11 @@ TEST(RouterTest, Middleware)
     result.middlewares[0](req, res);
     ASSERT_TRUE(middleware_called);
 }
+
+TEST(RouterTest, RouteNameUniqueness)
+{
+    mycppwebfw::routing::Router router;
+    router.add_route("GET", "/users", dummy_handler, {}, "users");
+    EXPECT_THROW(router.add_route("GET", "/other", dummy_handler, {}, "users"),
+                 std::runtime_error);
+}

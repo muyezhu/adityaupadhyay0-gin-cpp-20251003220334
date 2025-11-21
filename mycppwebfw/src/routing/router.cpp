@@ -1,7 +1,12 @@
 #include "mycppwebfw/routing/router.h"
 #include <sstream>
+#include "mycppwebfw/routing/route_group.h"
 #include "mycppwebfw/routing/route_matcher.h"
 #include "utils/logger.h"
+#include <stdexcept>
+#include "routing/path_util.h"
+
+using mycppwebfw::routing::detail::normalize_join;
 
 namespace mycppwebfw
 {
@@ -18,8 +23,20 @@ Router::~Router()
 
 void Router::add_route(const std::string& method, const std::string& path,
                        HttpHandler handler,
-                       const std::vector<HttpHandler>& middlewares)
+                       const std::vector<HttpHandler>& middlewares,
+                       const std::string& name)
 {
+    if (!name.empty()) {
+        auto [it, inserted] = m_named_routes.emplace(name, path);
+        if (!inserted) {
+            utils::Logger::log(utils::LogLevel::ERROR,
+                               "Duplicate route name: " + name);
+            throw std::runtime_error("Duplicate route name: " + name);
+        }
+        utils::Logger::log(utils::LogLevel::DEBUG,
+                           "Registered route '" + path + "' with name '" + name + "'");
+    }
+
     if (trees.find(method) == trees.end())
     {
         trees[method] = std::make_shared<TrieNode>("", NodeType::STATIC);
@@ -83,6 +100,46 @@ void Router::add_route(const std::string& method, const std::string& path,
     current->middlewares = middlewares;
 }
 
+RouteGroup Router::group(const std::string& prefix,
+                         const std::vector<HttpHandler>& middlewares)
+{
+    return RouteGroup(*this, prefix, middlewares);
+}
+
+std::string
+Router::url_for(const std::string& name,
+                const std::unordered_map<std::string, std::string>& params)
+{
+    auto it = m_named_routes.find(name);
+    if (it == m_named_routes.end())
+    {
+        utils::Logger::log(utils::LogLevel::ERROR,
+                           "Route with name '" + name + "' not found.");
+        return "";
+    }
+
+    std::string url = it->second;
+    utils::Logger::log(utils::LogLevel::DEBUG,
+        "Generating URL for '" + name + "' with template '" + url + "'");
+
+    // Replace *all occurrences* of each token and ignore extras
+    for (const auto& kv : params)
+    {
+        const std::string needle = ":" + kv.first;
+        size_t pos = 0;
+        while ((pos = url.find(needle, pos)) != std::string::npos)
+        {
+            url.replace(pos, needle.size(), kv.second);
+            pos += kv.second.size();
+        }
+    }
+
+    url = normalize_join("", url);
+
+    // Missing params remain as ":placeholder" by policy
+    return url;
+}
+
 Router::MatchResult
 Router::match_route(http::Request& request,
                     std::unordered_map<std::string, std::string>& params)
@@ -112,8 +169,8 @@ Router::match_route(http::Request& request,
     }
 
     mycppwebfw::utils::Logger::log(mycppwebfw::utils::LogLevel::INFO,
-                       "Matching route: " + effective_method + " " +
-                           request.get_path());
+                                   "Matching route: " + effective_method + " " +
+                                       request.get_path());
 
     MatchResult result;
     if (trees.find(effective_method) != trees.end())
@@ -122,7 +179,8 @@ Router::match_route(http::Request& request,
                                         request.get_path(), params);
         if (node)
         {
-            mycppwebfw::utils::Logger::log(mycppwebfw::utils::LogLevel::INFO, "Route matched");
+            mycppwebfw::utils::Logger::log(mycppwebfw::utils::LogLevel::INFO,
+                                           "Route matched");
             result.handler = node->handler;
             result.middlewares = node->middlewares;
             return result;
@@ -130,7 +188,8 @@ Router::match_route(http::Request& request,
     }
 
     mycppwebfw::utils::Logger::log(mycppwebfw::utils::LogLevel::WARNING,
-                       "Route not found for method: " + effective_method);
+                                   "Route not found for method: " +
+                                       effective_method);
 
     for (const auto& [tree_method, tree] : trees)
     {
@@ -146,14 +205,16 @@ Router::match_route(http::Request& request,
 
     if (!result.allowed_methods.empty())
     {
-        mycppwebfw::utils::Logger::log(mycppwebfw::utils::LogLevel::WARNING,
-                           "Path found for other methods, returning 405");
+        mycppwebfw::utils::Logger::log(
+            mycppwebfw::utils::LogLevel::WARNING,
+            "Path found for other methods, returning 405");
         result.handler = [](http::Request&, http::Response& res)
         { res.status = http::Response::StatusCode::bad_request; };
     }
     else
     {
-        mycppwebfw::utils::Logger::log(mycppwebfw::utils::LogLevel::WARNING, "No route found for path");
+        mycppwebfw::utils::Logger::log(mycppwebfw::utils::LogLevel::WARNING,
+                                       "No route found for path");
     }
 
     return result;
